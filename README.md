@@ -30,6 +30,7 @@ To uninstall, delete the `daoquicksaves` folder. Your saves stay as they are: th
 - **F5.** The plugin takes the game's quicksave request and makes one save in the ring instead, so there is one save and one message on screen. The game's own `QuickSave_1` slot is no longer updated while the option is on; it is again when you turn it off.
 - **Which saves.** The saves are manual saves in slots reserved at the top of the list: 381 to 400 for quicksaves, 401 to 500 for zone saves. Changing a number in the settings never moves an existing save.
 - **First visit.** The list of zones a character has seen is kept inside every save, so loading an older save puts the list back as it was then. Loading a save is not a first visit. A save is not made in combat or in a cutscene; the plugin tries again a moment later.
+- - **Timed saves.** The time only counts while you play in the world: not in menus, conversations, cutscenes or loading screens. If the interval ends during a fight, the save is made as soon as the game allows it. Any save this plugin makes restarts the interval, and a first-visit save goes first if both are due.
 - **Names.** Saves are named `Quick <n>` and `Zone <n> <zone name>`, with a number that goes up, so the most recent one is easy to find. The zone name is the one the game gives, in the game's language.
 
 ## Settings

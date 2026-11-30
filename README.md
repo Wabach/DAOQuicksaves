@@ -42,6 +42,8 @@ In the game, or in `daoquicksave.ini`:
 | `[QuickSaves]` | `Count` | 5 | How many to keep, 1 to 20. |
 | `[ZoneSaves]` | `Enabled` | 1 | Save the first time a zone is entered. |
 | `[ZoneSaves]` | `Count` | 100 | How many to keep, 1 to 100. |
+| `[TimedSaves]` | `Interval` | 0 | Save every N minutes of play in the world (the game offers 5, 10, 15 and 20; any value up to 240 works in the file). 0 turns it off. |
+| `[TimedSaves]` | `Count` | 5 | How many to keep, 1 to 50. |
 | `[Debug]` | `LogMessages` | 0 | Log the engine's save and load messages (for bug reports). |
 
 The log is `Documents\BioWare\Dragon Age\daolib\daoquicksaves.log`.

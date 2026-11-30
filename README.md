@@ -4,9 +4,9 @@ A plugin for **Dragon Age: Origins** that keeps more than one quicksave, and sav
 
 - **Rotating quicksaves.** Every F5 is kept in a ring of saves (5 by default, up to 20). The oldest is replaced. F9 reloads the most recent one, as the game does for any save.
 - **First-visit zone saves.** The first time a character enters a zone, the game is saved in a separate ring (100 by default, up to 100), named `Zone <n> <zone name>`. The game's own autosave and your quicksaves never overwrite them.
+- **Timed saves (optional).** Every 5, 10, 15 or 20 minutes of play in the world, the game is saved in a third ring, named `Timed <n>`. Off by default; 5 are kept by default, up to 50.
 - **Settings in the game.** A "DAO Quick Saves" section in the options, with a "Reset DAO Quick Saves" button. It shows up in the "Plugin Settings" window if you use that mod, and otherwise in the Online tab of the Options screen.
 - **Settings in a file.** `daoquicksave.ini`, next to the plugin's DLL.
-- New in 1.1.0: timed saves (optional). Every 5, 10, 15 or 20 minutes of play in the world, the game is saved in a ring of Timed <n> saves (off by default, up to 50 kept). Set it in the "DAO Quick Saves: Timed" section of the options or the Plugin Settings window, or in the [TimedSaves] section of daoquicksave.ini.
 
 ## Requirements
 
@@ -28,10 +28,10 @@ To uninstall, delete the `daoquicksaves` folder. Your saves stay as they are: th
 ## How it works
 
 - **F5.** The plugin takes the game's quicksave request and makes one save in the ring instead, so there is one save and one message on screen. The game's own `QuickSave_1` slot is no longer updated while the option is on; it is again when you turn it off.
-- **Which saves.** The saves are manual saves in slots reserved at the top of the list: 381 to 400 for quicksaves, 401 to 500 for zone saves. Changing a number in the settings never moves an existing save.
+- **Which saves.** The saves are manual saves in slots reserved at the top of the list: 331 to 380 for timed saves, 381 to 400 for quicksaves, 401 to 500 for zone saves. Changing a number in the settings never moves an existing save.
 - **First visit.** The list of zones a character has seen is kept inside every save, so loading an older save puts the list back as it was then. Loading a save is not a first visit. A save is not made in combat or in a cutscene; the plugin tries again a moment later.
-- - **Timed saves.** The time only counts while you play in the world: not in menus, conversations, cutscenes or loading screens. If the interval ends during a fight, the save is made as soon as the game allows it. Any save this plugin makes restarts the interval, and a first-visit save goes first if both are due.
-- **Names.** Saves are named `Quick <n>` and `Zone <n> <zone name>`, with a number that goes up, so the most recent one is easy to find. The zone name is the one the game gives, in the game's language.
+- **Timed saves.** The time only counts while you play in the world: not in menus, conversations, cutscenes or loading screens. If the interval ends during a fight, the save is made as soon as the game allows it. Any save this plugin makes restarts the interval, and a first-visit save goes first if both are due.
+- **Names.** Saves are named `Quick <n>`, `Zone <n> <zone name>` and `Timed <n>`, with a number that goes up, so the most recent one is easy to find. The zone name is the one the game gives, in the game's language.
 
 ## Settings
 

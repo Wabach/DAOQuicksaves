@@ -1,0 +1,12 @@
+{
+  "name": "daoquicksaves",
+  "version": "1.1.0",
+  "dependencies": [
+    {
+      "name": "directxtex",
+      "default-features": false
+    },
+    "detours",
+    "spdlog"
+  ]
+}

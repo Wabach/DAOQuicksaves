@@ -55,6 +55,7 @@
 #include <atomic>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -70,10 +71,12 @@ namespace
 
 using dao::saves::Kind;
 
+constexpr const char *kVersion = "1.1.0";
 constexpr const char *kKey = "daoquicksaves"; // nom de notre fichier dans chaque sauvegarde
 
 constexpr int kQuickMax = 20;       // plus grand nombre de sauvegardes rapides que l'on peut demander
 constexpr int kZoneMax = 100;        // plus grand nombre de sauvegardes de zone que l'on peut demander
+constexpr int kTimedMax = 50;        // plus grand nombre de sauvegardes périodiques que l'on peut demander
 constexpr int kSettleFrames = 120;  // laisse la zone finir de se charger (environ 2 s)
 constexpr int kRetryFrames = 30;    // espacement des nouvelles tentatives quand le jeu refuse de sauvegarder
 constexpr int kBusyTimeout = 600;   // abandonne l'attente d'une sauvegarde qui n'est jamais signalée
@@ -83,11 +86,15 @@ constexpr int kQuickTries = 10;     // essais de copie d'une sauvegarde rapide (
 // libre » du joueur partent du bas) : sauvegardes rapides [kQuickFirst, +kQuickMax), zones [kZoneFirst, +kZoneMax).
 constexpr std::int32_t kZoneFirst = dao::saves::MostSlot(Kind::Manual) - kZoneMax + 1;
 constexpr std::int32_t kQuickFirst = kZoneFirst - kQuickMax;
+constexpr std::int32_t kTimedFirst = kQuickFirst - kTimedMax; // sauvegardes périodiques [kTimedFirst, +kTimedMax)
 
 // --- Réglages (daoquicksave.ini) ----------------------------------------------------------------------------
 
 constexpr int kDefaultQuickCount = 5;
 constexpr int kDefaultZoneCount = 100;
+constexpr int kDefaultTimedMinutes = 0; // 0 = pas de sauvegarde périodique
+constexpr int kDefaultTimedCount = 5;
+constexpr int kTimedMaxMinutes = 240;
 
 struct Settings
 {
@@ -95,6 +102,8 @@ struct Settings
     std::atomic<int> quickCount{kDefaultQuickCount}; // 1 à kQuickMax
     std::atomic<bool> zoneEnabled{true};  // sauvegarder à la première visite d'une zone
     std::atomic<int> zoneCount{kDefaultZoneCount};  // 1 à kZoneMax
+    std::atomic<int> timedMinutes{kDefaultTimedMinutes}; // sauvegarde périodique toutes les N minutes de jeu, 0 = coupée
+    std::atomic<int> timedCount{kDefaultTimedCount};     // 1 à kTimedMax
     bool logMessages = false;             // journaliser les messages de sauvegarde et de chargement du moteur (diagnostic)
 };
 
@@ -161,6 +170,12 @@ void SaveIni()
         << "; how many of these saves to keep, 1 to " << kZoneMax << "\n"
         << "Count=" << g_cfg.zoneCount.load() << "\n"
         << "\n"
+        << "[TimedSaves]\n"
+        << "; save automatically every N minutes of play in the world, 0 = off\n"
+        << "Interval=" << g_cfg.timedMinutes.load() << "\n"
+        << "; how many of these saves to keep, 1 to " << kTimedMax << "\n"
+        << "Count=" << g_cfg.timedCount.load() << "\n"
+        << "\n"
         << "[Debug]\n"
         << "; 1 = log the engine's save and load messages (to see what F5 and F9 send), 0 = off\n"
         << "LogMessages=" << (g_cfg.logMessages ? 1 : 0) << "\n";
@@ -224,6 +239,13 @@ void LoadIni()
             else if (key == "count")
                 g_cfg.zoneCount = Clamp(number, 1, kZoneMax);
         }
+        else if (section == "timedsaves")
+        {
+            if (key == "interval")
+                g_cfg.timedMinutes = Clamp(number, 0, kTimedMaxMinutes);
+            else if (key == "count")
+                g_cfg.timedCount = Clamp(number, 1, kTimedMax);
+        }
         else if (section == "debug")
         {
             if (key == "logmessages")
@@ -275,7 +297,8 @@ std::int32_t NearestIndex(const std::vector<int> &options, int current)
 
 // Un curseur à crans nommés (les nombres de la liste), lié à un réglage.
 dao::options::Choice CountChoice(const wchar_t *name, const wchar_t *label, const wchar_t *tooltip,
-                                 std::vector<int> options, std::atomic<int> &value, int defaultNumber)
+                                 std::vector<int> options, std::atomic<int> &value, int defaultNumber,
+                                 bool zeroMeansOff = false, const wchar_t *unit = L"")
 {
     dao::options::Choice choice;
     choice.name = name;
@@ -283,7 +306,8 @@ dao::options::Choice CountChoice(const wchar_t *name, const wchar_t *label, cons
     choice.tooltip = tooltip;
     for (std::size_t i = 0; i < options.size(); ++i)
     {
-        choice.values.push_back(std::to_wstring(options[i]));
+        choice.values.push_back(options[i] == 0 && zeroMeansOff ? std::wstring(L"Off")
+                                                                : std::to_wstring(options[i]) + unit);
         if (options[i] == defaultNumber)
             choice.defaultValue = static_cast<std::int32_t>(i); // ce que « Restore Defaults » du jeu lui redonne
     }
@@ -303,6 +327,8 @@ dao::options::Choice CountChoice(const wchar_t *name, const wchar_t *label, cons
 // Les nombres proposés par les deux curseurs (remplis par RegisterSettings, relus par ResetSettings).
 std::vector<int> g_quickOptions;
 std::vector<int> g_zoneOptions;
+std::vector<int> g_timedMinutesOptions;
+std::vector<int> g_timedKeptOptions;
 
 // Le bouton « Reset DAO Quick Saves » : remet nos quatre réglages à leurs valeurs par défaut.
 void ResetSettings()
@@ -311,6 +337,8 @@ void ResetSettings()
     g_cfg.quickCount = kDefaultQuickCount;
     g_cfg.zoneEnabled = true;
     g_cfg.zoneCount = kDefaultZoneCount;
+    g_cfg.timedMinutes = kDefaultTimedMinutes;
+    g_cfg.timedCount = kDefaultTimedCount;
     SettingsChanged();
     spdlog::info("settings reset to their defaults");
 
@@ -320,6 +348,8 @@ void ResetSettings()
     dao::options::Set(L"DAOQuickSavesZoneEnabled", 1);
     dao::options::Set(L"DAOQuickSavesQuickKept", NearestIndex(g_quickOptions, kDefaultQuickCount));
     dao::options::Set(L"DAOQuickSavesZoneKept", NearestIndex(g_zoneOptions, kDefaultZoneCount));
+    dao::options::Set(L"DAOQuickSavesTimedInterval", NearestIndex(g_timedMinutesOptions, kDefaultTimedMinutes));
+    dao::options::Set(L"DAOQuickSavesTimedKept", NearestIndex(g_timedKeptOptions, kDefaultTimedCount));
 }
 
 // Les réglages dans le menu des options. La fenêtre « Plugin Settings » du mod Nexus 7114 reprend toute
@@ -332,6 +362,8 @@ void RegisterSettings()
     const std::vector<int> zoneBase = {5, 10, 15, 20, 30, 40, 50, 75, 100};
     g_quickOptions = CountChoices(quickBase, g_cfg.quickCount);
     g_zoneOptions = CountChoices(zoneBase, g_cfg.zoneCount);
+    g_timedMinutesOptions = CountChoices({0, 5, 10, 15, 20}, g_cfg.timedMinutes);
+    g_timedKeptOptions = CountChoices({1, 2, 3, 5, 8, 10, 20, 50}, g_cfg.timedCount);
 
     dao::options::Button reset;
     reset.name = L"DAOQuickSavesReset";
@@ -340,7 +372,7 @@ void RegisterSettings()
     reset.pressed = [] { ResetSettings(); };
 
     const bool added = dao::options::AddSection(
-        L"DAO Quick Saves",
+        L"DAO Quick Saves: Saves",
         {Switch(L"DAOQuickSavesQuickEnabled", L"Rotating quicksaves",
                 L"Keep a copy of each quicksave (F5) in extra save slots, so you can go back further than the last one",
                 g_cfg.quickEnabled, true),
@@ -354,6 +386,19 @@ void RegisterSettings()
         dao::options::Column::Either, dao::options::Tab::Online, {reset});
     if (!added)
         spdlog::warn("the settings section was refused");
+
+    // Seconde section, sur l'autre colonne si la première n'a plus de place : le mod 7114 regroupe les deux
+    // sous une seule entrée « DAO Quick Saves », grâce au « : » du titre.
+    const bool timedAdded = dao::options::AddSection(
+        L"DAO Quick Saves: Timed", {},
+        {CountChoice(L"DAOQuickSavesTimedInterval", L"Timed saves",
+                     L"Save automatically every few minutes of play. Only in the world, never in a conversation or a cutscene",
+                     g_timedMinutesOptions, g_cfg.timedMinutes, kDefaultTimedMinutes, true, L" min"),
+         CountChoice(L"DAOQuickSavesTimedKept", L"Timed saves kept", L"How many timed saves are kept",
+                     g_timedKeptOptions, g_cfg.timedCount, kDefaultTimedCount)},
+        dao::options::Column::Either, dao::options::Tab::Online);
+    if (!timedAdded)
+        spdlog::warn("the timed saves section was refused");
 }
 
 // --- État du plugin : tout tourne sur le fil du jeu, une chose à la fois, sans verrou ----------------------
@@ -375,6 +420,12 @@ int g_settle = 0;
 int g_throttle = 0;
 int g_quickTries = 0;
 
+int g_timedCounter = 0;             // nombre de sauvegardes périodiques dans cette partie
+double g_timedElapsed = 0.0;        // secondes de jeu dans le monde depuis la dernière de nos sauvegardes
+bool g_timedPending = false;        // l'intervalle est écoulé : une sauvegarde périodique est due
+int g_timedThrottle = 0;
+std::chrono::steady_clock::time_point g_lastTick{};
+
 bool g_busy = false;                // une de nos sauvegardes est en cours d'écriture
 std::int32_t g_busySlot = 0;
 int g_busyFrames = 0;
@@ -383,7 +434,8 @@ int g_busyFrames = 0;
 
 std::string Serialize()
 {
-    std::string out = "q=" + std::to_string(g_quickCount) + "\nz=" + std::to_string(g_zoneCount) + "\n";
+    std::string out = "q=" + std::to_string(g_quickCount) + "\nz=" + std::to_string(g_zoneCount) + "\nt=" +
+                      std::to_string(g_timedCounter) + "\n";
     for (const std::string &key : g_visited)
         out += "a=" + key + "\n";
     return out;
@@ -400,6 +452,7 @@ void Deserialize(std::string_view data)
 {
     g_quickCount = 0;
     g_zoneCount = 0;
+    g_timedCounter = 0;
     g_visited.clear();
     while (!data.empty())
     {
@@ -413,6 +466,8 @@ void Deserialize(std::string_view data)
             g_quickCount = ParseCount(value);
         else if (line[0] == 'z')
             g_zoneCount = ParseCount(value);
+        else if (line[0] == 't')
+            g_timedCounter = ParseCount(value);
         else if (line[0] == 'a' && !value.empty())
             g_visited.emplace(value);
     }
@@ -496,6 +551,8 @@ bool StartRingSave(std::int32_t first, int ring, int &counter, const std::wstrin
     g_busy = true;
     g_busySlot = slot;
     g_busyFrames = 0;
+    g_timedElapsed = 0.0; // une sauvegarde vient d'être faite : l'intervalle repart de zéro
+    g_timedPending = false;
     return true;
 }
 
@@ -510,6 +567,8 @@ void Loaded(const std::optional<dao::saves::Slot> &save)
     g_zonePending = false;
     g_quickPending = false;
     g_busy = false;
+    g_timedElapsed = 0.0;
+    g_timedPending = false;
     g_resumed = save.has_value(); // reprendre une partie n'est pas une première visite
     if (!save)
     {
@@ -588,8 +647,35 @@ void TrackArea()
         spdlog::info("first visit of '{}' ({})", g_key, g_name);
 }
 
+// Sauvegarde périodique : le temps ne compte que dans le monde (exploration ou combat), pas pendant un
+// chargement, un menu, une conversation ou une cinématique.
+void TickTimed(double seconds)
+{
+    const int minutes = g_cfg.timedMinutes.load();
+    if (minutes <= 0)
+    {
+        g_timedElapsed = 0.0;
+        g_timedPending = false;
+        return;
+    }
+    if (g_timedPending || !Exploring())
+        return;
+    g_timedElapsed += seconds;
+    if (g_timedElapsed >= minutes * 60.0)
+    {
+        g_timedPending = true;
+        spdlog::info("timed save due (every {} min)", minutes);
+    }
+}
+
 void Tick()
 {
+    const auto now = std::chrono::steady_clock::now();
+    double elapsed = std::chrono::duration<double>(now - g_lastTick).count();
+    g_lastTick = now;
+    if (elapsed > 1.0)
+        elapsed = 0.0; // un long arrêt (chargement, menu) ne compte pas
+
     if (g_busy && ++g_busyFrames > kBusyTimeout)
     {
         spdlog::warn("a save was never reported: no longer waiting for it");
@@ -597,6 +683,7 @@ void Tick()
     }
 
     TrackArea();
+    TickTimed(elapsed);
     if (!g_cfg.quickEnabled)
         g_quickPending = false;
     if (!g_cfg.zoneEnabled)
@@ -624,6 +711,17 @@ void Tick()
         else
             spdlog::debug("quicksave copy refused, try {}", g_quickTries);
         return;
+    }
+
+    // Une sauvegarde de première visite passe avant une sauvegarde périodique.
+    if (g_timedPending && !g_zonePending)
+    {
+        if (!Exploring() || ++g_timedThrottle < kRetryFrames)
+            return;
+        g_timedThrottle = 0;
+        if (StartRingSave(kTimedFirst, g_cfg.timedCount, g_timedCounter, L"Timed ", {}))
+            spdlog::info("timed save written to ring slot {}", g_busySlot);
+        return; // en combat le jeu refuse : on réessaie
     }
 
     if (!g_zonePending || !Exploring() || ++g_throttle < kRetryFrames)
@@ -667,15 +765,19 @@ extern "C" __declspec(dllexport) bool __cdecl DAOLib_Load(const dao::LoaderInfo 
         return false;
     }
 
+    spdlog::info("DAO Quick Saves {}", kVersion);
     LoadIni();
     RegisterSettings();
 
-    spdlog::info("slot limits: manual {}, auto {}, quick {}; reserved slots: quick {}-{}, zone {}-{}",
+    spdlog::info("slot limits: manual {}, auto {}, quick {}; reserved slots: timed {}-{}, quick {}-{}, zone {}-{}",
                  dao::saves::MostSlot(Kind::Manual), dao::saves::MostSlot(Kind::Auto),
-                 dao::saves::MostSlot(Kind::Quick), kQuickFirst, kQuickFirst + kQuickMax - 1, kZoneFirst,
+                 dao::saves::MostSlot(Kind::Quick), kTimedFirst, kTimedFirst + kTimedMax - 1, kQuickFirst,
+                 kQuickFirst + kQuickMax - 1, kZoneFirst,
                  kZoneFirst + kZoneMax - 1);
     spdlog::info("settings: quicksaves {} x{}, zone saves {} x{}", g_cfg.quickEnabled.load() ? "on" : "off",
                  g_cfg.quickCount.load(), g_cfg.zoneEnabled.load() ? "on" : "off", g_cfg.zoneCount.load());
+
+    spdlog::info("timed saves: {} min (0 = off), x{}", g_cfg.timedMinutes.load(), g_cfg.timedCount.load());
 
     if (g_cfg.logMessages)
     {

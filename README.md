@@ -6,6 +6,7 @@ A plugin for **Dragon Age: Origins** that keeps more than one quicksave, and sav
 - **First-visit zone saves.** The first time a character enters a zone, the game is saved in a separate ring (100 by default, up to 100), named `Zone <n> <zone name>`. The game's own autosave and your quicksaves never overwrite them.
 - **Settings in the game.** A "DAO Quick Saves" section in the options, with a "Reset DAO Quick Saves" button. It shows up in the "Plugin Settings" window if you use that mod, and otherwise in the Online tab of the Options screen.
 - **Settings in a file.** `daoquicksave.ini`, next to the plugin's DLL.
+- New in 1.1.0: timed saves (optional). Every 5, 10, 15 or 20 minutes of play in the world, the game is saved in a ring of Timed <n> saves (off by default, up to 50 kept). Set it in the "DAO Quick Saves: Timed" section of the options or the Plugin Settings window, or in the [TimedSaves] section of daoquicksave.ini.
 
 ## Requirements
 

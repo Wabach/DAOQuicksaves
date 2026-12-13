@@ -71,7 +71,7 @@ namespace
 
 using dao::saves::Kind;
 
-constexpr const char *kVersion = "1.1.0";
+constexpr const char *kVersion = "1.1.1";
 constexpr const char *kKey = "daoquicksaves"; // nom de notre fichier dans chaque sauvegarde
 
 constexpr int kQuickMax = 20;       // plus grand nombre de sauvegardes rapides que l'on peut demander
@@ -80,7 +80,9 @@ constexpr int kTimedMax = 50;        // plus grand nombre de sauvegardes périod
 constexpr int kSettleFrames = 120;  // laisse la zone finir de se charger (environ 2 s)
 constexpr int kRetryFrames = 30;    // espacement des nouvelles tentatives quand le jeu refuse de sauvegarder
 constexpr int kBusyTimeout = 600;   // abandonne l'attente d'une sauvegarde qui n'est jamais signalée
-constexpr int kQuickTries = 10;     // essais de copie d'une sauvegarde rapide (le jeu peut être encore occupé)
+constexpr int kFailRetryFrames = 180; // après un refus inexpliqué, on attend plus longtemps : le jeu joue un son à chaque demande
+constexpr int kSaveTries = 3;      // essais de sauvegarde de zone ou périodique quand le jeu semble prêt mais refuse
+constexpr int kQuickTries = 3;      // essais de copie d'une sauvegarde rapide (le jeu peut être encore occupé)
 
 // Emplacements manuels réservés tout en haut de la plage, une fois pour toutes (les « prochain emplacement
 // libre » du joueur partent du bas) : sauvegardes rapides [kQuickFirst, +kQuickMax), zones [kZoneFirst, +kZoneMax).
@@ -424,6 +426,8 @@ int g_timedCounter = 0;             // nombre de sauvegardes périodiques dans c
 double g_timedElapsed = 0.0;        // secondes de jeu dans le monde depuis la dernière de nos sauvegardes
 bool g_timedPending = false;        // l'intervalle est écoulé : une sauvegarde périodique est due
 int g_timedThrottle = 0;
+int g_zoneTries = 0;
+int g_timedTries = 0;
 std::chrono::steady_clock::time_point g_lastTick{};
 
 bool g_busy = false;                // une de nos sauvegardes est en cours d'écriture
@@ -510,6 +514,40 @@ bool Exploring()
         return false;
     auto *modes = app->GameModes();
     return modes != nullptr && modes->Explore() != nullptr;
+}
+
+// Le numéro du mode de jeu courant : 0 exploration, 1 combat (notes de DAOLib, dev/AUDIO.md), -1 si inconnu.
+int GameModeNumber()
+{
+    auto *app = dao::CClientExoApp::Get();
+    if (app == nullptr)
+        return -1;
+    auto *modes = app->GameModes();
+    return modes != nullptr ? static_cast<int>(modes->Mode()) : -1;
+}
+
+// Vrai quand le jeu accepte de sauvegarder : en exploration, mais pas en combat, où Explore() est lui aussi non nul
+// et où le jeu refuse. On ne lui demande rien tant que ce n'est pas le cas : sinon on boucle en combat.
+bool CanSaveNow()
+{
+    return Exploring() && GameModeNumber() == 0;
+}
+
+// Comme CanSaveNow, avec une seule ligne de log par attente pour comprendre ce qui se passe.
+bool g_waitLogged = false;
+bool CanSaveOrWait(const char *what)
+{
+    if (CanSaveNow())
+    {
+        g_waitLogged = false;
+        return true;
+    }
+    if (!g_waitLogged)
+    {
+        g_waitLogged = true;
+        spdlog::info("{} save waits: game mode {}", what, GameModeNumber());
+    }
+    return false;
 }
 
 std::wstring FromUtf8(const std::string &utf8)
@@ -643,6 +681,7 @@ void TrackArea()
         return;
     }
     g_zonePending = g_visited.find(g_key) == g_visited.end();
+    g_zoneTries = 0;
     if (g_zonePending)
         spdlog::info("first visit of '{}' ({})", g_key, g_name);
 }
@@ -709,22 +748,38 @@ void Tick()
             g_quickPending = false;
         }
         else
+        {
             spdlog::debug("quicksave copy refused, try {}", g_quickTries);
+            g_throttle = kRetryFrames - kFailRetryFrames; // on attend plus longtemps avant l'essai suivant
+        }
         return;
     }
 
     // Une sauvegarde de première visite passe avant une sauvegarde périodique.
     if (g_timedPending && !g_zonePending)
     {
-        if (!Exploring() || ++g_timedThrottle < kRetryFrames)
+        if (!CanSaveOrWait("timed") || ++g_timedThrottle < kRetryFrames)
             return;
         g_timedThrottle = 0;
         if (StartRingSave(kTimedFirst, g_cfg.timedCount, g_timedCounter, L"Timed ", {}))
+        {
             spdlog::info("timed save written to ring slot {}", g_busySlot);
-        return; // en combat le jeu refuse : on réessaie
+            g_timedTries = 0;
+        }
+        else if (++g_timedTries >= kSaveTries)
+        {
+            // Le jeu refuse sans que l'on sache pourquoi : pas de boucle, on attend le prochain intervalle.
+            g_timedElapsed = 0.0;
+            g_timedPending = false;
+            g_timedTries = 0;
+            spdlog::warn("the game keeps refusing the timed save: trying again after the next interval");
+        }
+        else
+            g_timedThrottle = kRetryFrames - kFailRetryFrames;
+        return;
     }
 
-    if (!g_zonePending || !Exploring() || ++g_throttle < kRetryFrames)
+    if (!g_zonePending || !CanSaveOrWait("zone") || ++g_throttle < kRetryFrames)
         return;
     g_throttle = 0;
 
@@ -734,9 +789,20 @@ void Tick()
     {
         spdlog::info("zone save written to ring slot {}", g_busySlot);
         g_zonePending = false;
+        g_zoneTries = 0;
     }
     else
-        g_visited.erase(g_key); // le jeu refuse pour l'instant (combat, scène) : on réessaiera
+    {
+        g_visited.erase(g_key); // le jeu refuse pour l'instant : on réessaiera, mais pas indéfiniment
+        g_throttle = kRetryFrames - kFailRetryFrames; // et pas tout de suite
+        if (++g_zoneTries >= kSaveTries)
+        {
+            spdlog::warn("the game keeps refusing the zone save: giving up for '{}'", g_key);
+            g_visited.insert(g_key);
+            g_zonePending = false;
+            g_zoneTries = 0;
+        }
+    }
 }
 
 // F5 envoie au jeu un SaveGameMessage de type « sauvegarde rapide » (kind 2, slot -1). On le prend pour que le jeu
@@ -747,6 +813,8 @@ bool TakeQuicksave(const std::int32_t kind)
 {
     if (kind != static_cast<std::int32_t>(Kind::Quick) || !g_cfg.quickEnabled.load())
         return false;
+    if (!CanSaveNow())
+        return false; // en combat, le jeu traite lui-même la touche et refuse avec son propre message
     g_quickPending = true;
     g_throttle = kRetryFrames; // pas d'attente : il n'y a plus de sauvegarde du jeu à laisser finir
     g_quickTries = 0;

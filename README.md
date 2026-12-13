@@ -76,4 +76,4 @@ GPLv3 (see `LICENSE`), as DAOLib, which this plugin compiles in. The libraries i
 - [DAOLib](https://github.com/Whocares66-Dev/DAOLib) by Whocares66-Dev, the library that makes plugins for Dragon Age: Origins possible.
 - The author of the "Plugin Settings" mod, for the settings window.
 - BioWare, for the game.
-- This plugin was written with the help of Claude, an AI assistant by Anthropic.
+- This plugin was written with the help of Claude, an AI assistant by Anthropic. <!-- Edit or remove this line as you see fit; some sites ask for a mention. -->
